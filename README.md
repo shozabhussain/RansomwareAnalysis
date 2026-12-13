@@ -1,48 +1,82 @@
-This repo contains the code that was used to generate the provenance data at:
-DOI_FILLIN
+# REPROD: reproducible ransomware analysis
 
-Published the the CST'23 FILLIN
+Code for the paper **[Towards Reproducible Ransomware Analysis](https://doi.org/10.1145/3607505.3607510)**, published at the ACM Cyber Security Experimentation and Test Workshop (CSET '23), Marina del Rey, CA, August 2023. A [free copy of the paper](https://www.csl.sri.com/users/gehani/papers/CSET-2023.Ransomware.pdf) is hosted by SRI.
 
-Broadly, the code can be used to download batches of malware samples from [MalwareBazaar](https://bazaar.abuse.ch/), run them in a windows virtual machine and extract procmon logs provided as  input to [SPADE](https://github.com/ashish-gehani/SPADE).  The code depends on two virtual machine images: 1) `ransomwareVm.ova` - a windows 10 snapshot that has been prepared (procmon running etc.) to run a ransomware sample and 2) `spadeVm.ova` - a Ubuntu XXX image that has takes the output from the windows image and transforms it into a graphviz "dot" file. These images are available upon request to the author. The basic instructions to start running are:
+Few open datasets show how real ransomware behaves when it runs. This pipeline builds one. It downloads every ransomware-tagged Windows binary from [MalwareBazaar](https://bazaar.abuse.ch/), runs each one in a fresh, isolated Windows 10 virtual machine while [Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon) records its activity, and turns each log into a data provenance graph with [SPADE](https://github.com/ashish-gehani/SPADE). The resulting dataset of activity logs and provenance graphs is published on [Zenodo](https://doi.org/10.5281/zenodo.7933806).
 
-1. Download and unzip the [7zip](https://www.7-zip.org/) and [Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon) folders in the repo
-2. run setup.py, this will import the two images into virtualbox (if the respective ovas are present in the repo) and make snapshots of them
-3. use the supplied "vm_hashes_exe.txt" file, a list of malware sha256 hashes from MalwareBazaar (this can be easily updated using Malware Bazaar's csv download)
-4. run vmAutomation.py to collect logs, file-operations, densities, and screenshots for each hash in the previous step
-5. run csv_populate to generate a summary of the dataset
+My role: first author. I designed the study, wrote this automation, ran the experiments, built the dataset, analysed the results and wrote the paper, working with researchers at LUMS and SRI International.
 
+## Results
 
-# Requirements
-ransomeware vm requirments:
-Ram : 8gb
-Processor : 1 core
-Storage: 68gb
+From the paper (Section 6.5 and 7):
 
-spade vm requirments:
-Ram : 32gb
-Processor: 2 cores
-Storage : 50gb
+| | runs |
+|---|---:|
+| Ransomware binaries executed (all Windows ransomware in MalwareBazaar) | 1,298 |
+| Complete 10-minute ProcMon log, provenance graph inferred | **861** |
+| Ransomware triggered but log disrupted (usually the ransomware encrypted the log) | 316 |
+| ProcMon failed to terminate cleanly, unusable log | 72 |
+| Log inaccessible and no visible ransomware effect | 49 |
 
-Note: To change the settings of any vm, first make the desired changes then delete the current snapshot and take a new snapshot with same name.
+Across the 861 usable runs, 279 changed the entropy ("density") of sentinel files in a honeypot folder and 224 changed the screen (screen lockers). The provenance graphs range from 24 to 349,064 vertices (median 1,042) and from 54 to 7.8 million edges (median 23,125).
 
-# vmAutomation.py
-This script will read a new line delimeted list of sha256 hashes from the file "hashes_exe.txt", download the corresponding binary from MalwareBazaar,  run the binary in the ransomewareVm and log its activity using ProcMon and 
-then extract the logs and densities of desktop files to log.txt and density folder respectively.
-It will then take the pml log files from the folder logs and will convert them into xml format using ProcMon filter then runs the script getFileOperations.py
+## How it works
 
-# getFileOperations.py
-This script runs in spadeVm and take xml logs from the main folder which is also a shared folder between 
-host and spadeVm. The script then runs bash script file_ops.sh within the spadeVm which uses SPADE to
-calculate the file operations done by the ransomware.
+```
+MalwareBazaar ──sha256 list──► vmAutomation.py (Windows host, VirtualBox)
+                                  │ restore clean snapshot of ransomwareVm (Windows 10)
+                                  │ download sample, start ProcMon, record sentinel-file density
+                                  │ run sample for 10 minutes, take before/after screenshots
+                                  │ collect PML log and densities, convert PML → XML
+                                  ▼
+                               spadeVm (Ubuntu 18.04, SPADE + PostgreSQL)
+                                  │ getFileOperations.py / get_fileops.sh
+                                  │ ProcMon XML → provenance graph → .dot (2 levels of ancestry)
+                                  ▼
+                               csv_populate.py → summary.csv (density change, new files, file ops)
+```
 
-# csv_populate.py
-This script extracts the maximum density changed from densities, number of new files, and file operations
-of a ransomware and add that data to the summary.csv file
+| file | what it does |
+|---|---|
+| `setup.py` | creates the working folders and imports both VM images into VirtualBox with a clean snapshot |
+| `configuration.py` | VM names, paths, timeouts and run count; reads the MalwareBazaar key from the environment |
+| `vmAutomation.py` | the main loop: one sandboxed run per hash, with retries and timeouts |
+| `getFileOperations.py`, `get_fileops.sh` | run inside spadeVm: feed the XML log to SPADE, export the graph and count file operations |
+| `csv_populate.py` | summarises density changes, new files and file operations per sample into `summary.csv` |
+| `SHA256 Collection/hashesSort.py` | queries MalwareBazaar metadata, keeps ransomware-tagged samples and sorts them by file type |
 
-# SHA256 Collection
-A full_sha256.txt file can be downloaded from [Malwarebazaar](https://bazaar.abuse.ch/export/). 
-HashesSort.py is the script which will query each SHA256 from malwarebazaar and get metadata in response.
-SHA256 will be filtered according to the ransomware tag and sorted according to the binary extension.
+## Safety
 
+This code downloads and executes **live ransomware**. Run it only on an isolated lab host, inside the provided virtual machines, with no shared drives or network access you care about. Never run the samples on your own machine.
 
+## Running it
 
+Requirements: a Windows host with VirtualBox 7, Python 3 and `tqdm`, plus the two VM images `ransomwareVm.ova` (Windows 10 prepared with ProcMon) and `spadeVm.ova` (Ubuntu 18.04 with SPADE). The images are available from the authors on request.
+
+| VM | RAM | CPU | disk |
+|---|---|---|---|
+| ransomwareVm | 8 GB | 1 core | 68 GB |
+| spadeVm | 32 GB | 2 cores | 50 GB |
+
+1. Download and unzip [7-Zip](https://www.7-zip.org/) and [Process Monitor](https://learn.microsoft.com/en-us/sysinternals/downloads/procmon) into the repository folder.
+2. Put both `.ova` files in the repository folder and run `python setup.py`. It imports the images and takes their snapshots.
+3. Set your MalwareBazaar API key: `set MALWAREBAZAAR_API_KEY=<your key>`.
+4. Put the SHA256 hashes to run in `vm_hashes_exe.txt`, one per line. The supplied file lists the samples used in the paper. To refresh it, download `full_sha256.txt` from the [MalwareBazaar export page](https://bazaar.abuse.ch/export/) and run `SHA256 Collection/hashesSort.py`.
+5. Run `python vmAutomation.py`. For each hash it collects the ProcMon log, file densities and screenshots, and calls spadeVm to build the provenance graph.
+6. Run `python csv_populate.py` to write the per-sample summary to `summary.csv`.
+
+To change a VM's settings, make the change, delete its snapshot, and take a new snapshot with the same name.
+
+## Citation
+
+```bibtex
+@inproceedings{hussain2023reproducible,
+  title     = {Towards Reproducible Ransomware Analysis},
+  author    = {Hussain, Shozab and Waseem, Musa and Neeshat, Turyal and Batool, Rja and
+               Ahmed, Omer and Zaffar, Fareed and Gehani, Ashish and Poggio, Andy and Yadav, Maneesh},
+  booktitle = {Proceedings of the Cyber Security Experimentation and Test Workshop (CSET '23)},
+  year      = {2023},
+  publisher = {ACM},
+  doi       = {10.1145/3607505.3607510}
+}
+```
